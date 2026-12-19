@@ -1,0 +1,12 @@
+src/**
+engine/**
+test/**
+screens/**
+node_modules/**
+build.mjs
+dist/analyze.mjs
+images/icon.svg
+.gitignore
+**/*.map
+.vscode-test/**
+.github/**

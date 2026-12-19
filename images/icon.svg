@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Scriptsold: the alert octagon of the Scriptsold GitHub Action, in the scriptsold.com button purple -->
+  <rect width="256" height="256" rx="48" fill="#6d28d9"/>
+  <polygon points="96,40 160,40 216,96 216,160 160,216 96,216 40,160 40,96" fill="none" stroke="#ffffff" stroke-width="16" stroke-linejoin="round"/>
+  <rect x="118" y="80" width="20" height="64" rx="10" fill="#ffffff"/>
+  <circle cx="128" cy="172" r="12" fill="#ffffff"/>
+</svg>

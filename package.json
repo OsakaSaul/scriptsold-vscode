@@ -1,0 +1,96 @@
+{
+  "name": "scriptsold",
+  "displayName": "Scriptsold: dead API check",
+  "description": "Underlines calls to APIs that have shut down or are about to, ended runtimes and deprecated packages. Hover for the date, the vendor's notice and what replaces it; a quick fix rewrites the call.",
+  "version": "0.1.0",
+  "publisher": "scriptsold",
+  "license": "MIT",
+  "homepage": "https://scriptsold.com/ci/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/OsakaSaul/scriptsold-vscode.git"
+  },
+  "bugs": {
+    "url": "https://github.com/OsakaSaul/scriptsold-vscode/issues"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Linters"
+  ],
+  "keywords": [
+    "deprecated",
+    "end of life",
+    "api",
+    "sunset",
+    "shutdown",
+    "migration"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "scriptsold.checkFile",
+        "title": "Scriptsold: Check this file"
+      }
+    ],
+    "configuration": {
+      "title": "Scriptsold",
+      "properties": {
+        "scriptsold.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Underline dead and dying APIs, ended runtimes and deprecated packages."
+        },
+        "scriptsold.failLevel": {
+          "type": "string",
+          "enum": [
+            "ended",
+            "scheduled",
+            "deprecated"
+          ],
+          "default": "scheduled",
+          "enumDescriptions": [
+            "Errors only for APIs and runtimes that already ended.",
+            "Also errors for ones with a shutdown within the set number of days.",
+            "Also errors for deprecated packages and moved APIs."
+          ],
+          "description": "What shows as an error. Everything else on the list shows as a warning."
+        },
+        "scriptsold.days": {
+          "type": "number",
+          "default": 90,
+          "minimum": 0,
+          "description": "An announced shutdown is an error only when it is this many days away or fewer."
+        },
+        "scriptsold.checkDependencies": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Check package.json, requirements.txt and other dependency files for deprecated packages and ended runtimes. Only package names, versions and runtime versions are sent to scriptsold.com. Code is never sent."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test:unit": "node build.mjs && node --test test/unit/analyze.test.mjs",
+    "test:vscode": "node build.mjs && node test/run-vscode.mjs",
+    "package": "node build.mjs && vsce package --no-dependencies",
+    "export-engine": "node ../sunset-watch/scripts/export-vscode.mjs .",
+    "vscode:prepublish": "node build.mjs"
+  },
+  "devDependencies": {
+    "@vscode/test-electron": "^2.4.1",
+    "@vscode/vsce": "^3.2.1",
+    "esbuild": "^0.24.0"
+  },
+  "icon": "images/icon.png",
+  "galleryBanner": {
+    "color": "#6d28d9",
+    "theme": "dark"
+  }
+}
