@@ -2,9 +2,10 @@
 // Findings from: dead and dying API calls in code (the Scan page's detector, run here on the files), and dependency
 // files (the Scan page's parser) whose package names and versions the CLI sends to scriptsold.com/scan/api/check.
 import { detect } from '../public/scan/engine/detect.js';
-import { kindOf, parseManifest } from '../public/scan/manifests.js';
+import { kindOf, parseManifest, transitiveNote } from '../public/scan/manifests.js';
+import { riskScore, itemsFromAnswers, viaMap, scoreText, lineText, FORMULA } from '../public/scan/score.js';
 
-export const VERSION = '0.1.3';
+export const VERSION = '0.1.4';
 export const SITE = 'https://scriptsold.com';
 export const CODE_EXT = /\.(m?[jt]sx?|cjs|cts|mts|py|ipynb|sh|bash|zsh|rb|php|go|java|kt|kts|cs|swift|rs|scala|ex|exs|pl|r|lua|dart|vue|svelte|astro|html?|ya?ml|tf|ini|cfg|conf)$/i;
 export const SKIP_DIR = /(^|\/)(node_modules|vendor|bower_components|third_party|site-packages|__pycache__|\.git|\.next|\.nuxt|dist|build|out|coverage|target|Pods|DerivedData|\.wrangler|\.venv|venv)(\/|$)/i;
@@ -38,6 +39,8 @@ const lineOf = (text, ...needles) => {
   for (const n of needles) { const i = lines.findIndex((l) => l.includes(n)); if (i >= 0) return i + 1; }
   return 1;
 };
+// Where a resolved package sits in a lockfile (row 6002): its own entry, before any line that merely names it.
+const lockNeedles = (p) => (p.direct === undefined ? [] : [`node_modules/${p.name}": {`, `    ${p.name} (${p.version}`, `"name": "${p.name}",`, `name = "${p.name}"`]);
 const daysUntil = (iso, todayIso) => Math.round((Date.parse(iso) - Date.parse(todayIso)) / 86400000);
 
 // Where a finding sends the reader on scriptsold.com: the repository's own scan page when it is public on GitHub,
@@ -62,7 +65,7 @@ export function apiFindings(files, registry, { repo } = {}) {
       seen.add(key);
       out.push({
         kind: 'api', id: api.id, name: api.name, status: api.status, date: api.date || null, file: f.path, line,
-        what: `${api.name}`, notice: api.source?.url || null, noticeRead: api.source?.read_on || null,
+        what: h.finding || `${api.name}`, notice: api.source?.url || null, noticeRead: api.source?.read_on || null,
         summary: api.summary || '', more: moreLink(repo), evidence: (h.evidence || []).slice(0, 3),
       });
     }
@@ -97,6 +100,21 @@ export function checkJobs(manifests, chunk = 8, max = 400) {
   return jobs;
 }
 
+// Row 6004: what to move to, only as the server's answer names it (endoflife.date's next line; the maintainer's or the
+// reviewed table's package replacement). null = no named replacement.
+export function runtimeReplacement(name, next, url) {
+  if (!next) return null;
+  return { text: `${name} ${next.cycle}${next.lts ? ' (LTS)' : ''}${next.latest ? `, latest ${next.latest}` : ''}, ${next.eol ? `supported until ${next.eol}` : 'no end date set yet'}`, source: url || null };
+}
+export function packageReplacement(name, s, fallbackSource) {
+  if (!s) return null;
+  if (s.from === 'reviewed table' || s.from === 'maintainer') return { text: s.said, source: s.source || fallbackSource || null };
+  if (s.names && s.names.length) return { text: `${s.names.join(' or ')} (named in the maintainer's deprecation message)`, source: fallbackSource || null };
+  if (s.upgrade) return { text: `as the maintainer says: "${s.said}"`, source: fallbackSource || null };
+  return null;
+}
+const replacementLine = (f) => (f.replacement ? `${f.replacement.text}${f.replacement.source ? `  (${f.replacement.source})` : ''}` : (f.kind === 'runtime' || f.kind === 'package') ? `no named replacement; options: ${f.more}` : f.more);
+
 // The server's answers -> findings, each placed in the file (and line) it came from.
 export function dependencyFindings(manifests, answers, { repo } = {}) {
   const out = [];
@@ -107,22 +125,40 @@ export function dependencyFindings(manifests, answers, { repo } = {}) {
       const a = rt.get(`${r.product}@${r.version}`);
       if (!a || !['ended', 'scheduled'].includes(a.status)) continue;
       const name = PRODUCT_NAMES[r.product] || r.product;
-      out.push({ kind: 'runtime', id: `${r.product}-${r.version}`, name: `${name} ${r.version}`, status: a.status, date: a.eol || null, file: m.file, line: lineOf(m.text, String(r.version)), what: `${name} ${r.version}`, notice: a.url || null, noticeRead: answers.checked_on || null, summary: a.status === 'ended' ? `${name} ${r.version} is past its end of life${a.eol ? ` (${a.eol})` : ''}.` : `${name} ${r.version} reaches its end of life on ${a.eol}.`, more: moreLink(repo), latest: a.latest || null });
+      out.push({ kind: 'runtime', id: `${r.product}-${r.version}`, name: `${name} ${r.version}`, status: a.status, date: a.eol || null, file: m.file, line: lineOf(m.text, String(r.version)), what: `${name} ${r.version}`, notice: a.url || null, noticeRead: answers.checked_on || null, summary: a.status === 'ended' ? `${name} ${r.version} is past its end of life${a.eol ? ` (${a.eol})` : ''}.` : `${name} ${r.version} reaches its end of life on ${a.eol}.`, more: moreLink(repo), latest: a.latest || null, replacement: runtimeReplacement(name, a.next, a.url) });
     }
     for (const p of m.packages || []) {
       const a = pk.get(`${p.eco}:${p.name}@${String(p.version || '')}`);
       if (!a || !a.deprecated) continue;
-      out.push({ kind: 'package', id: `${p.eco}:${p.name}`, name: p.name, status: 'deprecated', date: null, file: m.file, line: lineOf(m.text, `"${p.name}"`, p.name), what: `${p.name} ${p.version || ''}`.trim(), notice: a.deprecated.source || a.url || null, noticeRead: answers.checked_on || null, summary: `Deprecated: ${String(a.deprecated.message || '').slice(0, 200)}`, more: moreLink(repo) });
+      const via = transitiveNote(p);
+      out.push({ kind: 'package', id: `${p.eco}:${p.name}`, name: p.name, status: 'deprecated', date: null, file: m.file, line: lineOf(m.text, ...lockNeedles(p), `"${p.name}"`, p.name), what: `${p.name} ${p.version || ''}`.trim(), notice: a.deprecated.source || a.url || null, noticeRead: answers.checked_on || null, summary: `Deprecated: ${String(a.deprecated.message || '').slice(0, 200)}${via ? ` ${via}` : ''}`, ...(p.direct === false ? { transitive: true, via: p.via || null } : {}), more: moreLink(repo), replacement: packageReplacement(p.name, a.deprecated.successor, a.deprecated.source || a.url) });
+    }
+    // Row 6001: known vulnerabilities (OSV.dev) of this exact version; the ones CISA lists as exploited (KEV) first.
+    for (const p of m.packages || []) {
+      const a = pk.get(`${p.eco}:${p.name}@${String(p.version || '')}`);
+      if (!a || !Array.isArray(a.vulns) || !a.vulns.length) continue;
+      const kev = a.vulns.filter((v) => v.kev).map((v) => v.kev);
+      const ids = [...new Set([...kev.map((k) => k.cve), ...a.vulns.filter((v) => !v.kev).map((v) => v.cve || v.id)])];
+      const fixes = a.vulns.map((v) => v.fixed).filter(Boolean).sort((x, y) => y.localeCompare(x, undefined, { numeric: true }));
+      const first = a.vulns.find((v) => v.kev) || a.vulns[0];
+      out.push({ kind: 'vuln', id: `${p.eco}:${p.name}@${p.version}`, name: p.name, status: 'vulnerable', date: null, file: m.file, line: lineOf(m.text, ...lockNeedles(p), `"${p.name}"`, p.name), what: `${p.name} ${p.version}`, notice: first.url || null, noticeRead: answers.checked_on || null, count: a.vulns.length, kev, ids, fixed: fixes[0] || null, summary: `${a.vulns.length} known vulnerabilit${a.vulns.length === 1 ? 'y' : 'ies'} in ${p.name} ${p.version}${kev.length ? `, ${kev.map((k) => `${k.cve} on CISA's Known Exploited Vulnerabilities list since ${k.added}`).join('; ')}` : ''}${fixes[0] ? `. Fixed in ${fixes[0]}` : ''}: ${ids.slice(0, 6).join(', ')}.${transitiveNote(p) ? ` ${transitiveNote(p)}` : ''}`, ...(p.direct === false ? { transitive: true, via: p.via || null } : {}), more: moreLink(repo) });
     }
   }
   return out;
 }
 
-const RANK = { ended: 1, scheduled: 2, deprecated: 3, moved: 4 };
-export const sortFindings = (list) => [...list].sort((a, b) => (RANK[a.status] || 9) - (RANK[b.status] || 9) || String(a.file).localeCompare(String(b.file)) || a.line - b.line);
+const RANK = { ended: 1, scheduled: 2, vulnerable: 3, deprecated: 4, moved: 5 };
+// Exploited (KEV) vulnerabilities come first of all.
+const rankOf = (f) => (f.status === 'vulnerable' && f.kev?.length ? 0 : RANK[f.status] || 9);
+export const sortFindings = (list) => [...list].sort((a, b) => rankOf(a) - rankOf(b) || String(a.file).localeCompare(String(b.file)) || a.line - b.line);
 
-// Does a finding fail the build? failOn: ended | scheduled | deprecated. A "scheduled" one fails only within `days`.
+// Does a finding fail the build? failOn: kev | ended | scheduled | deprecated. A "scheduled" one fails only within `days`.
+// A vulnerability on CISA's KEV list fails at every level; kev fails on nothing else. Other vulnerabilities fail at deprecated.
+export const FAIL_ON = ['kev', 'ended', 'scheduled', 'deprecated'];
 export function failsBuild(f, failOn, days, todayIso) {
+  if (f.status === 'vulnerable' && f.kev?.length) return true;
+  if (failOn === 'kev') return false;
+  if (f.status === 'vulnerable') return failOn === 'deprecated';
   if (f.status === 'ended') return true;
   if (failOn === 'ended') return false;
   if (f.status === 'scheduled') return !f.date || daysUntil(f.date, todayIso) <= days;
@@ -130,44 +166,71 @@ export function failsBuild(f, failOn, days, todayIso) {
   return f.status === 'deprecated' || f.status === 'moved';
 }
 
-export const WORD = { ended: 'Ended', scheduled: 'Scheduled', deprecated: 'Deprecated', moved: 'Moved' };
-export const when = (f, todayIso) => (f.status === 'ended' ? (f.date ? `ended ${f.date}` : 'ended') : f.status === 'scheduled' ? `ends ${f.date}${f.date ? ` (in ${daysUntil(f.date, todayIso)} days)` : ''}` : f.status === 'moved' ? 'moved' : 'deprecated');
+export const WORD = { ended: 'Ended', scheduled: 'Scheduled', deprecated: 'Deprecated', moved: 'Moved', vulnerable: 'Vulnerable' };
+export const when = (f, todayIso) => (f.status === 'vulnerable' ? `${f.count} known vulnerabilit${f.count === 1 ? 'y' : 'ies'}${f.kev?.length ? `, ${f.kev.length} exploited (CISA KEV)` : ''}${f.fixed ? `, fixed in ${f.fixed}` : ''}` : f.status === 'ended' ? (f.date ? `ended ${f.date}` : 'ended') : f.status === 'scheduled' ? `ends ${f.date}${f.date ? ` (in ${daysUntil(f.date, todayIso)} days)` : ''}` : f.status === 'moved' ? 'moved' : 'deprecated');
 
-export function textReport(findings, { failing, todayIso, scanned }) {
+// Row 6005: the 0-100 risk score (public/scan/score.js, the same function as MCP and the Scan page). APIs come from the
+// code findings; runtimes and packages from the server's answers (behind-major packages count 1 point, though not listed).
+export function cliRisk(findings, manifests, answers) {
+  const apis = findings.filter((f) => f.kind === 'api').map((f) => ({ type: 'api', id: f.id, name: f.name, status: f.status }));
+  const r = riskScore([...apis, ...itemsFromAnswers(answers || {}, { names: PRODUCT_NAMES, via: viaMap(manifests) })]);
+  return { score: r.score, points: r.points, fix_first: r.lines.slice(0, 10), ...(r.lines.length > 10 ? { more_lines: r.lines.length - 10 } : {}), formula: FORMULA, lines: r.lines };
+}
+export function riskJson(risk) { const { lines, ...rest } = risk; return rest; }
+
+function riskText(risk, top = 3) {
+  if (!risk) return [];
+  const out = [scoreText(risk)];
+  if (risk.lines.length) out.push(`Fix first (${Math.min(top, risk.lines.length)} of ${risk.lines.length}, most points first):`, ...risk.lines.slice(0, top).map((l, i) => `  ${i + 1}. ${lineText(l)}`));
+  out.push(`How the score is worked out: ${SITE}/scan/#risk-score`);
+  return out;
+}
+
+export function textReport(findings, { failing, todayIso, scanned, risk = null }) {
   const lines = [`scriptsold ${VERSION}: ${scanned.code} code files and ${scanned.manifests} dependency files read on ${todayIso}.`];
-  if (!findings.length) { lines.push('No dead or dying APIs, ended runtimes or deprecated packages found.'); return lines.join('\n'); }
+  if (!findings.length) { lines.push('No dead or dying APIs, ended runtimes, deprecated packages or known vulnerabilities found.', ...riskText(risk)); return lines.join('\n'); }
   for (const f of findings) {
     lines.push(`${failing.has(f) ? 'FAIL' : 'warn'}  ${WORD[f.status] || f.status}  ${f.what} (${when(f, todayIso)})  ${f.file}:${f.line}`);
+    if (f.status === 'vulnerable') {
+      lines.push(`      ${f.ids.slice(0, 8).join(', ')}${f.ids.length > 8 ? ` and ${f.ids.length - 8} more` : ''}${f.kev?.length ? `  (exploited: ${f.kev.map((k) => `${k.cve}, CISA KEV since ${k.added}`).join('; ')})` : ''}`);
+      if (f.notice) lines.push(`      source: ${f.notice}`);
+      lines.push(`      fix: ${f.fixed ? `upgrade to ${f.fixed} or later` : 'no fixed version published'}`);
+      continue;
+    }
     if (f.notice) lines.push(`      source: ${f.notice}`);
-    lines.push(`      replacement: ${f.more}`);
+    lines.push(`      replacement: ${replacementLine(f)}`);
   }
-  lines.push(`${findings.length} finding${findings.length === 1 ? '' : 's'}, ${failing.size} failing the build.`);
+  lines.push(`${findings.length} finding${findings.length === 1 ? '' : 's'}, ${failing.size} failing the build.`, ...riskText(risk));
   return lines.join('\n');
 }
 
 // Markdown for the job summary and the PR comment. fileLink(file, line) -> URL or null.
 export const COMMENT_MARK = '<!-- scriptsold-scan -->';
-export function markdownReport(findings, { failing, todayIso, scanned, fileLink = () => null, failOn, days }) {
+export function markdownReport(findings, { failing, todayIso, scanned, fileLink = () => null, failOn, days, risk = null }) {
   const out = [COMMENT_MARK, '### Scriptsold scan', ''];
+  if (risk) {
+    out.push(`**${scoreText(risk)}**`, '');
+    if (risk.lines.length) { out.push('Fix first:', ''); risk.lines.slice(0, 5).forEach((l, i) => out.push(`${i + 1}. ${lineText(l)}`)); out.push(''); }
+  }
   if (!findings.length) {
     out.push(`No dead or dying APIs, ended runtimes or deprecated packages in ${scanned.code} code files and ${scanned.manifests} dependency files (${todayIso}).`);
     return out.join('\n');
   }
-  out.push(`${findings.length} finding${findings.length === 1 ? '' : 's'}, **${failing.size} failing the build** (fails on: ${failOn === 'ended' ? 'ended' : `ended, ending within ${days} days${failOn === 'deprecated' ? ', deprecated or moved' : ''}`}). Read on ${todayIso}.`, '');
+  out.push(`${findings.length} finding${findings.length === 1 ? '' : 's'}, **${failing.size} failing the build** (fails on: ${failOn === 'kev' ? 'exploited vulnerabilities (CISA KEV)' : failOn === 'ended' ? 'ended, exploited vulnerabilities' : `ended, ending within ${days} days, exploited vulnerabilities${failOn === 'deprecated' ? ', other vulnerabilities, deprecated or moved' : ''}`}). Read on ${todayIso}.`, '');
   out.push('| | What | When | Where | Source | Replacement |', '|---|---|---|---|---|---|');
   const cell = (s) => String(s ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
   for (const f of findings.slice(0, 50)) {
     const where = fileLink(f.file, f.line) ? `[${cell(f.file)}:${f.line}](${fileLink(f.file, f.line)})` : `\`${cell(f.file)}:${f.line}\``;
     const src = f.notice ? `[notice${f.noticeRead ? `, read ${f.noticeRead}` : ''}](${f.notice})` : '';
-    out.push(`| ${failing.has(f) ? 'FAIL' : 'warn'} | ${WORD[f.status] || f.status}: ${cell(f.what)} | ${cell(when(f, todayIso))} | ${where} | ${src} | [options](${f.more}) |`);
+    out.push(`| ${failing.has(f) ? 'FAIL' : 'warn'} | ${WORD[f.status] || f.status}: ${cell(f.what)} | ${cell(when(f, todayIso))} | ${where} | ${src} | ${f.replacement ? `${cell(f.replacement.text)}${f.replacement.source ? ` ([source](${f.replacement.source}))` : ''}` : (f.kind === 'runtime' || f.kind === 'package') ? `no named replacement; [options](${f.more})` : `[options](${f.more})`} |`);
   }
   if (findings.length > 50) out.push('', `And ${findings.length - 50} more: see the job log or code scanning.`);
-  out.push('', `<sub>scriptsold ${VERSION}. Code is read on the runner; only package names and versions are sent to scriptsold.com for the end-of-life check.</sub>`);
+  out.push('', `<sub>scriptsold ${VERSION}. Code is read on the runner; only package names and versions are sent to scriptsold.com for the end-of-life and vulnerability checks.</sub>`);
   return out.join('\n');
 }
 
 // SARIF 2.1.0 for GitHub code scanning: one rule per API or runtime or package, one result per place.
-export function sarif(findings, { failing, todayIso }) {
+export function sarif(findings, { failing, todayIso, risk = null }) {
   const rules = new Map();
   for (const f of findings) {
     const id = `scriptsold/${f.kind}/${f.id}`;
@@ -178,7 +241,7 @@ export function sarif(findings, { failing, todayIso }) {
         fullDescription: { text: f.summary || `${f.name} is ${f.status}.` },
         helpUri: f.notice || f.more,
         help: { text: `${f.summary}\nSource: ${f.notice || 'none'}\nReplacement options: ${f.more}`, markdown: `${f.summary}\n\nSource: ${f.notice ? `[vendor notice](${f.notice})` : 'none'}\n\nReplacement options: [scriptsold.com](${f.more})` },
-        properties: { tags: ['dead-api', f.kind], precision: 'high' },
+        properties: { tags: f.kind === 'vuln' ? ['security', 'vulnerability', ...(f.kev?.length ? ['cisa-kev'] : [])] : ['dead-api', f.kind], precision: 'high' },
       });
     }
   }
@@ -187,10 +250,11 @@ export function sarif(findings, { failing, todayIso }) {
     version: '2.1.0',
     runs: [{
       tool: { driver: { name: 'Scriptsold', version: VERSION, informationUri: `${SITE}/scan/`, rules: [...rules.values()] } },
+      ...(risk ? { properties: { riskScore: risk.score, riskPoints: risk.points, fixFirst: risk.fix_first.map((l) => ({ points: l.points, what: l.what, rule: l.rule })), riskFormula: risk.formula } } : {}),
       results: findings.map((f) => ({
         ruleId: `scriptsold/${f.kind}/${f.id}`,
         level: failing.has(f) ? 'error' : 'warning',
-        message: { text: `${WORD[f.status] || f.status}: ${f.what} (${when(f, todayIso)}). Replacement options: ${f.more}` },
+        message: { text: `${WORD[f.status] || f.status}: ${f.what} (${when(f, todayIso)}). Replacement: ${replacementLine(f)}` },
         locations: [{ physicalLocation: { artifactLocation: { uri: f.file }, region: { startLine: Math.max(1, f.line) } } }],
         partialFingerprints: { scriptsold: `${f.kind}/${f.id}/${f.file}` },
       })),

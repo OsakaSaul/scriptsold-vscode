@@ -2,7 +2,7 @@
   "name": "scriptsold",
   "displayName": "Scriptsold: dead API check",
   "description": "Underlines calls to APIs that have shut down or are about to, ended runtimes and deprecated packages. Hover for the date, the vendor's notice and what replaces it; a quick fix rewrites the call.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "scriptsold",
   "license": "MIT",
   "homepage": "https://scriptsold.com/ci/",

@@ -80,3 +80,13 @@ test('file kinds', () => {
   assert.equal(isManifest('requirements.txt'), true);
   assert.ok(registry.apis.length > 20);
 });
+
+test('0.1.1: an AI model id in code is flagged with the vendor date and replacement', () => {
+  const code = 'import OpenAI from "openai";\nconst r = await client.chat.completions.create({ model: "gpt-4o", messages });\n';
+  const d = codeDiagnostics(code, { todayIso: '2026-12-20' });
+  assert.equal(d.length, 1);
+  assert.equal(d[0].line, 1);
+  assert.equal(code.split('\n')[1].slice(d[0].start, d[0].end).includes('gpt-4o'), true);
+  assert.match(d[0].message, /2027|14 January 2027|January 14, 2027/);
+  assert.match(d[0].message, /gpt-6-luna/);
+});
