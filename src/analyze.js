@@ -4,7 +4,7 @@
 import { detect } from '../engine/public/scan/engine/detect.js';
 import { kindOf } from '../engine/public/scan/manifests.js';
 import { CODE_EXT, SITE, failsBuild, moreLink, readManifests, checkJobs, dependencyFindings } from '../engine/cli/core.js';
-import { resurrect } from '../engine/src/lib/fixit-engine/resurrect.js';
+import { rewriteFile, canRewriteApi } from '../engine/src/lib/fixit-engine/preview.js';
 import registry from '../engine/data/registry.json';
 import fixRegistry from '../engine/data/resurrect-registry.json';
 import replacements from '../engine/data/replacements.json';
@@ -112,16 +112,12 @@ export function hoverMarkdown(f, todayIso = new Date().toISOString().slice(0, 10
 }
 const esc = (s) => String(s).replace(/[\\`*_{}[\]<>]/g, (c) => `\\${c}`);
 
-export const canRewrite = (apiId) => (fixRegistry.apis || []).some((a) => a.id === apiId && (a.endpoints || []).some((e) => e.mapping));
+// A rewrite exists when the API has a vendor-successor rule (sunset-watch row 6033) or a FoxAPIs mapping.
+export const canRewrite = (apiId) => canRewriteApi(apiId, { fixRegistry });
 
 // The whole-file rewrite for one API, or null when it would not replace every call to it in full.
 export function rewriteFor(text, apiId) {
   if (!canRewrite(apiId) || !text || new TextEncoder().encode(text).length > MAX_TEXT) return null;
-  const reg = { ...fixRegistry, apis: fixRegistry.apis.filter((a) => a.id === apiId) };
-  let r;
-  try { r = resurrect(text, { registry: reg, catalog: { endpoints: [] }, redact: false }); } catch { return null; }
-  if (!r.matches.length || r.matches.some((m) => !m.replaced) || r.unmapped.length) return null;
-  const after = r.code.endsWith('\n') || !text.endsWith('\n') ? r.code : `${r.code}\n`;
-  if (after === text) return null;
-  return { code: after, notes: r.notes || [], unfilled: (r.unfilled || []).map((u) => u.field) };
+  const r = rewriteFile(text, apiId, { registry, fixRegistry, maxBytes: MAX_TEXT });
+  return r ? { code: r.code, notes: r.notes, unfilled: r.unfilled } : null;
 }

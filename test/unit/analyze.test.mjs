@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { codeDiagnostics, manifestDiagnostics, hoverMarkdown, rewriteFor, rangeOn, severityOf, isCode, isManifest, registry } from '../../dist/analyze.mjs';
+import { codeDiagnostics, manifestDiagnostics, hoverMarkdown, rewriteFor, canRewrite, rangeOn, severityOf, isCode, isManifest, registry } from '../../dist/analyze.mjs';
 
 const fixture = readFileSync(new URL('../fixtures/proxycurl.js', import.meta.url), 'utf8');
 const TODAY = '2026-12-19';
@@ -89,4 +89,21 @@ test('0.1.1: an AI model id in code is flagged with the vendor date and replacem
   assert.equal(code.split('\n')[1].slice(d[0].start, d[0].end).includes('gpt-4o'), true);
   assert.match(d[0].message, /2027|14 January 2027|January 14, 2027/);
   assert.match(d[0].message, /gpt-6-luna/);
+});
+
+// sunset-watch row 6033: the quick fix also moves calls to the replacement the vendor names.
+test('quick fix: vendor-successor rules (X v1.1 search -> v2, GitHub Actions artifact v3 -> v4)', () => {
+  assert.equal(canRewrite('x-v11-search'), true);
+  assert.equal(canRewrite('gh-actions-artifact-v3'), true);
+  const js = 'async function search(q) {\n  const r = await fetch(`https://api.twitter.com/1.1/search/tweets.json?q=${encodeURIComponent(q)}&count=50`);\n  return r.json();\n}\n';
+  const r = rewriteFor(js, 'x-v11-search');
+  assert.ok(r, 'a rewrite exists');
+  assert.match(r.code, /\/\/ SCRIPTSOLD: X API v1\.1 search -> X API v2 recent search/);
+  assert.match(r.code, /api\.x\.com\/2\/tweets\/search\/recent\?query=\$\{encodeURIComponent\(q\)\}&max_results=50/);
+  assert.deepEqual(r.unfilled, ['place']);
+  const wf = 'jobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/upload-artifact@v3\n';
+  assert.match(rewriteFor(wf, 'gh-actions-artifact-v3').code, /actions\/upload-artifact@v4/);
+  // One call the rule cannot carry over (result_type) leaves the whole file alone: no quick fix.
+  const mixed = js + 'async function b(q) {\n  const r = await fetch(`https://api.twitter.com/1.1/search/tweets.json?q=${q}&result_type=mixed`);\n  return r.json();\n}\n';
+  assert.equal(rewriteFor(mixed, 'x-v11-search'), null);
 });
